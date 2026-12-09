@@ -1840,7 +1840,13 @@ B. プロンプトの再現度。画像のプロンプトを、描くよう頼�
     },
     sliders: { imageCount: [1, 30] },
     voice: {
-      defaults: { bridgeUrl: "http://127.0.0.1:8791", checkpoint: "Aratako/Irodori-TTS-v4.1-Small", numSteps: "", durationScale: 1, unloadBeforeVideo: true },
+      // version は使う Irodori-TTS の版（"v4" = v4.1 / "v5"）。モデルは版ごとに checkpoint / checkpointV5 に覚える
+      defaults: { bridgeUrl: "http://127.0.0.1:8791", version: "v4", checkpoint: "Aratako/Irodori-TTS-v4.1-Small", checkpointV5: "Aratako/Irodori-TTS-v5-Small", numSteps: "", durationScale: 1, unloadBeforeVideo: true },
+      versions: [["v4", "v4.1（話し方は絵文字）"], ["v5", "v5（話し方はタグ）"]],
+      checkpointsV5: [
+        ["Aratako/Irodori-TTS-v5-Small", "公式（v5-Small）"],
+      ],
+      maxTextCharsV5: 1000,
       pollTimeoutMs: 30000,
       pollGiveUpMs: 600000,
       healthTimeoutMs: 15000,
@@ -2232,6 +2238,8 @@ Output ONLY one JSON object, with exactly one entry per picture, in order:
       paneVideo: "動画AI（ComfyUI）",
       bridgeUrl: "Irodori Bridge の URL",
       checkpoint: "モデル（チェックポイント）",
+      irodoriVersion: "Irodori-TTS の版",
+      irodoriVersionNote: "起動している Irodori Bridge のフォルダの版に合わせます（v4.1 と v5 は Irodori-TTS を別々のフォルダに入れます）。v5 では、行の「話し方」の絵文字を近いタグ（[cheerful] など）に置き換えて送ります。セリフに <whisper>…</whisper> などのタグを直接書くこともできます。",
       numSteps: "ステップ数（空欄: 既定）",
       durationScale: "話す速さの倍率（長さ）",
       unloadBeforeVideo: "画像・動画を作る前に Irodori のモデルを VRAM から外す",
@@ -2336,6 +2344,7 @@ Output ONLY one JSON object, with exactly one entry per picture, in order:
       voiceDown: "Irodori Bridge（{url}）につながりません。Irodori-TTS のフォルダで「Irodori Bridge起動.bat」を起動してください。",
       voiceCors: "Irodori Bridge は動いていますが、このページからの接続が許可されていません（irodori_bridge.py の ALLOWED_ORIGINS を確認してください）。",
       voiceNoIrodori: "Irodori Bridge は動いていますが、Irodori-TTS を読み込めていません（{err}）。",
+      voiceVersionMismatch: "いま起動している Irodori Bridge は Irodori-TTS {bridge} のフォルダで動いています。{want} を使うには、{want} の Irodori-TTS のフォルダの「Irodori Bridge起動.bat」で起動し直すか、版を {bridge} にしてください。",
       voiceOk: "接続OK（{state}）",
       voiceLoaded: "モデル読み込み済み",
       voiceIdle: "モデルは最初の生成で読み込みます",
@@ -5622,6 +5631,91 @@ class IrodoriBase {
     });
   }
 }
+// ===== Irodori-TTS の版（v4.1 / v5）と v5 のタグ（Stillmotion・Stillsheet 共通） =====
+// v4.1 は話し方を絵文字で、v5 はセリフの中のタグで指定する（公式 docs/inference.md の「Tags」）。
+//   [英語の説明] … その場所からの話し方・その場所で出す音（閉じタグなし）。例: [soft breathy giggle]
+//   <name>…</name> … 囲んだ部分の話し方を変える。決まった7つだけ（SCOPED）
+// 版は設定の version（"v4" / "v5"）。モデルは版ごとに checkpoint / checkpointV5 に覚える。
+class IrodoriTags {
+  // 囲むタグ: [名前, ボタンの文字, 説明]
+  static SCOPED = [
+    ["soft", "やわらかく", "やさしく静かな声（セリフ全体を囲むことが多い）"],
+    ["whisper", "ささやき", "ささやき声（セリフ全体か一部）"],
+    ["slow", "ゆっくり", "ゆっくり、のばして（長さの予測も長くなる）"],
+    ["fast", "早口", "速く話す（長さの予測も短くなる）"],
+    ["forceful", "力強く", "大きく張った声"],
+    ["emphasis", "強調", "語句を強調する（1語〜短い語句）"],
+    ["stress", "強勢", "1語を強く（いちばん効きにくい）"],
+  ];
+
+  // v4.1 の話し方の絵文字を、v5 の [タグ] に置き換える表（タグは公式 docs/tags.csv の使われ方の多いものから選んだ）
+  static EMOJI_TAGS = {
+    "👂": "whispering", "😮‍💨": "breathy sigh", "⏸️": "pause", "🤭": "soft breathy giggle", "🥵": "breathy moan",
+    "📢": "echoing", "😏": "teasing", "🥺": "trembling", "🌬️": "panting", "😮": "sharp gasp",
+    "👅": "wet mouth sounds", "💋": "lip smack", "🫶": "tender", "😭": "crying", "😱": "screaming",
+    "😪": "sleepy", "😴": "drowsy, mumbling", "⏩": "rushed", "📞": "muffled, phone-like", "🐢": "slow",
+    "🥤": "audible gulp", "🤧": "coughing", "😒": "irritated tongue click", "😰": "flustered", "😆": "delighted",
+    "💥": "forceful", "😠": "angry", "😲": "surprised", "🥱": "yawn", "😖": "pained",
+    "😟": "worried", "🫣": "embarrassed", "🙄": "exasperated", "😊": "cheerful", "😎": "smug",
+    "👌": "soft hum", "🙏": "pleading", "🥴": "tipsy, slurred", "🎵": "humming", "🤐": "muffled",
+    "😌": "relieved", "🤔": "questioning", "💪": "determined", "👃": "sniffing", "📖": "calm narration",
+  };
+
+  static isV5(cfg) {
+    return cfg?.version === "v5";
+  }
+
+  static checkpointOf(cfg) {
+    return IrodoriTags.isV5(cfg) ? cfg.checkpointV5 : cfg.checkpoint;
+  }
+
+  static tagOf(emoji) {
+    return IrodoriTags.EMOJI_TAGS[emoji] || IrodoriTags.EMOJI_TAGS[String(emoji).replace(/️/g, "")] || "";
+  }
+
+  // v5 に送る前に、絵文字を [タグ] に置き換える（表にない絵文字は読み上げないように消す）
+  static fromEmoji(text) {
+    const keys = Object.keys(IrodoriTags.EMOJI_TAGS).sort((a, b) => b.length - a.length);
+    let out = String(text || "");
+    for (const e of keys) out = out.split(e).join(`[${IrodoriTags.EMOJI_TAGS[e]}]`);
+    return out.replace(/[\p{Extended_Pictographic}‍️⃣]/gu, "");
+  }
+
+  // タグを除いた、読み上げる文字だけ（メモなどに使う）
+  static plain(text) {
+    const names = IrodoriTags.SCOPED.map(([n]) => n).join("|");
+    return String(text || "").replace(/\[[^\]\n]*\]/g, "").replace(new RegExp(`</?(?:${names})>`, "g"), "");
+  }
+
+  // 囲むタグを付ける。選んでいる文字があればそこを、なければセリフ全体を囲む。
+  // すでに同じタグで囲んであるところでもう一度押すと、タグを外す
+  static wrap(ta, name) {
+    const open = `<${name}>`;
+    const close = `</${name}>`;
+    let start = ta.selectionStart ?? 0;
+    let end = ta.selectionEnd ?? start;
+    if (start === end) { start = 0; end = ta.value.length; }
+    const part = ta.value.slice(start, end);
+    if (!part) {
+      ta.setRangeText(open + close, start, end, "end");
+      ta.setSelectionRange(start + open.length, start + open.length);
+    } else {
+      const wrapped = part.length >= open.length + close.length && part.startsWith(open) && part.endsWith(close);
+      ta.setRangeText(wrapped ? part.slice(open.length, part.length - close.length) : open + part + close, start, end, "select");
+    }
+    ta.focus();
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // [タグ] を入れる。選んでいる文字は消さず、その前に入れる
+  static insert(ta, tag) {
+    const start = ta.selectionStart ?? ta.value.length;
+    const text = `[${tag}]`;
+    ta.setRangeText(text, start, start, "end");
+    ta.focus();
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
 // ===== IRODORI BRIDGE CLIENT (VOICES)（接続と call() は shared/js/IrodoriBase.js） =====
 class IrodoriClient extends IrodoriBase {
   static defaultUrl() {
@@ -5662,12 +5756,22 @@ class IrodoriClient extends IrodoriBase {
   async check() {
     try {
       const health = await this.again(() => this.health(), { tries: NV.voice.fetchRetries });
-      if (!health.irodori) return { state: "warn", text: fmt(NM.voiceNoIrodori, { err: health.irodori_error || "?" }) };
-      return { state: "ok", text: fmt(NM.voiceOk, { state: health.loaded ? NM.voiceLoaded : NM.voiceIdle }) };
+      if (!health.irodori) return { state: "warn", text: fmt(NM.voiceNoIrodori, { err: health.irodori_error || "?" }), health };
+      return { state: "ok", text: fmt(NM.voiceOk, { state: health.loaded ? NM.voiceLoaded : NM.voiceIdle }), health };
     } catch {
       const probe = await Net.probe(`${this.base}/health`);
       return probe === "cors" ? { state: "cors", text: NM.voiceCors } : { state: "down", text: fmt(NM.voiceDown, { url: this.base }) };
     }
+  }
+
+  // 起動している Irodori Bridge の版（/health の engine。古い Irodori Bridge は engine がなく v4.1）と、選んでいる版が違えば知らせる
+  static versionCheck(cfg, result) {
+    if (result.state !== "ok" || !result.health) return result;
+    const want = IrodoriTags.isV5(cfg) ? "v5" : "v4";
+    const bridge = result.health.engine || "v4";
+    if (bridge === want) return result;
+    const label = (id) => (id === "v5" ? "v5" : "v4.1");
+    return { ...result, state: "warn", text: fmt(NM.voiceVersionMismatch, { bridge: label(bridge), want: label(want) }) };
   }
 
   async speak(body, signal, onState) {
@@ -6221,7 +6325,7 @@ class NovelRunner {
   voiceSig(line) {
     const v = this.voiceOf(line.who);
     const cfg = this.app.store.data.voice;
-    return JSON.stringify([line.who, line.text.trim(), line.emo || "", v.mode, v.caption, v.seed, cfg.checkpoint, cfg.numSteps, cfg.durationScale]);
+    return JSON.stringify([line.who, line.text.trim(), line.emo || "", v.mode, v.caption, v.seed, IrodoriTags.checkpointOf(cfg), cfg.numSteps, cfg.durationScale]);
   }
 
   take(line) {
@@ -6595,8 +6699,11 @@ class NovelRunner {
     const v = this.voiceOf(line.who);
     const cfg = this.app.store.data.voice;
     const who = NovelWriter.nameOf(this.doc, line.who);
-    const text = `${Doc.emo(line.emo)}${line.text.trim()}`;
-    if (text.length > NV.voice.maxTextChars) throw new UserError(fmt(NM.voiceTooLong, { n: NV.voice.maxTextChars }));
+    // v5 は絵文字では話し方が変わらないので、話し方の絵文字を近いタグ（[cheerful] など）に置き換えて送る
+    const v5 = IrodoriTags.isV5(cfg);
+    const text = v5 ? IrodoriTags.fromEmoji(`${Doc.emo(line.emo)}${line.text.trim()}`).trim() : `${Doc.emo(line.emo)}${line.text.trim()}`;
+    const max = v5 ? NV.voice.maxTextCharsV5 : NV.voice.maxTextChars;
+    if (text.length > max) throw new UserError(fmt(NM.voiceTooLong, { n: max }));
     const files = this.app.voiceFiles.get(line.who) || {};
     const voice = { mode: v.mode };
     if (v.mode === "cassette") {
@@ -6609,7 +6716,7 @@ class NovelRunner {
     }
     const steps = String(cfg.numSteps ?? "").trim();
     return {
-      text, caption: v.caption.trim() || null, checkpoint: cfg.checkpoint, voice,
+      text, caption: v.caption.trim() || null, checkpoint: IrodoriTags.checkpointOf(cfg), voice,
       seed: this.seedOf(line.who, v, take), num_steps: steps === "" ? null : Number(steps), duration_scale: Number(cfg.durationScale) || 1, length_check: false,
     };
   }
@@ -9410,17 +9517,26 @@ class SettingsDialog {
     const v = app.store.data.voice;
     const save = () => { app.store.save(); app.board.paintNovel(); app.left.paintSteps(); };
     const msg = h("p", { class: "msg" });
+    // モデルの一覧は版ごとに違う（v4.1 は checkpoint、v5 は checkpointV5 に覚える）
+    const checkpointBox = h("div");
+    const paintCheckpoint = () => {
+      const v5 = IrodoriTags.isV5(v);
+      checkpointBox.replaceChildren(Form.select(v, v5 ? "checkpointV5" : "checkpoint", v5 ? NV.voice.checkpointsV5 : NV.voice.checkpoints, save));
+    };
+    paintCheckpoint();
     return [
       h("p", { class: "lead", text: NV.pages.voiceLead }),
       this.card(NL.voiceConnTitle,
         Form.field(NL.bridgeUrl, Form.text(v, "bridgeUrl", save, { type: "url" })),
         h("div", { class: "row" },
-          h("button", { text: NL.check, onclick: async () => { setMsg(msg, M.probing); const r = await app.voiceClient().check(); setMsg(msg, r.text, r.state === "ok" ? "ok" : "err"); app.probeNovel(); } }),
+          h("button", { text: NL.check, onclick: async () => { setMsg(msg, M.probing); const r = IrodoriClient.versionCheck(v, await app.voiceClient().check()); setMsg(msg, r.text, r.state === "ok" ? "ok" : "err"); app.probeNovel(); } }),
           h("button", { text: NL.unload, onclick: async () => { try { await app.voiceClient().unload(); setMsg(msg, NM.voiceUnloaded, "ok"); } catch (err) { setMsg(msg, Guide.text(err, "voice"), "err"); } } })),
         Form.check(v, "unloadBeforeVideo", NL.unloadBeforeVideo, save),
         msg),
       this.card(NL.voiceMakeTitle,
-        Form.field(NL.checkpoint, Form.select(v, "checkpoint", NV.voice.checkpoints, save)),
+        Form.field(NL.irodoriVersion, Form.select(v, "version", NV.voice.versions, () => { save(); paintCheckpoint(); })),
+        h("p", { class: "note", text: NL.irodoriVersionNote }),
+        Form.field(NL.checkpoint, checkpointBox),
         h("div", { class: "grid2" },
           Form.field(NL.numSteps, Form.text(v, "numSteps", save, { inputmode: "numeric" })),
           Form.field(NL.durationScale, Form.number(v, "durationScale", save, NV.limits.durationScale, { step: 0.05 })))),
@@ -9957,11 +10073,12 @@ class AppConnections {
     if (this.doc.mode !== "novel") return;
     setPill(pv, NL.pillVoice, M.probing);
     setPill(pd, NL.pillVideo, M.probing);
-    const [vs, ds] = await Promise.all([this.voiceClient().check(), Net.probe(this.videoClient().probeUrl)]);
+    const [vs0, ds] = await Promise.all([this.voiceClient().check(), Net.probe(this.videoClient().probeUrl)]);
+    const vs = IrodoriClient.versionCheck(this.store.data.voice, vs0);
     const stateOf = (st) => (st === "ok" ? "ok" : st === "cors" || st === "warn" ? "warn" : "down");
     pv.dataset.state = stateOf(vs.state);
     pd.dataset.state = stateOf(ds);
-    setPill(pv, NL.pillVoice, vs.state === "ok" ? "Irodori" : vs.state === "down" ? NM.pillDown : NM.pillCors);
+    setPill(pv, NL.pillVoice, vs.state === "ok" || vs.health ? "Irodori" : vs.state === "down" ? NM.pillDown : NM.pillCors);
     setPill(pd, NL.pillVideo, ds === "ok" ? "ComfyUI" : ds === "cors" ? NM.pillCors : NM.pillDown);
     pv.title = `${NL.pillVoice}: ${vs.text}`;
     pd.title = `${NL.pillVideo}: ${this.videoClient().base}`;
