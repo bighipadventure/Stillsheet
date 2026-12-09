@@ -4227,6 +4227,26 @@ class Infotext {
     lines.push(params.map(([k, v]) => `${k}: ${this.value(v)}`).join(", "));
     return lines.join("\n");
   }
+
+  // 生成した画像の情報から parameters 文を作る（LoRA タグ・Hires・Lora hashes も書く。Stillmange が使う）
+  static buildFrom({ prompt, negative, loras, settings, seed, width, height, model, vae }) {
+    const s = settings || {};
+    const used = (loras || []).filter((l) => l.name && l.on !== false);
+    const loraTags = used.map((l) => `<lora:${this.displayName(l.name)}:${Number(l.weight ?? 1)}>`);
+    const lines = [[String(prompt || "").trim(), ...loraTags].filter(Boolean).join(", ")];
+    if ((negative || "").trim()) lines.push(`Negative prompt: ${negative.trim()}`);
+    const auto = USER_SETTINGS.autoValues;
+    const params = [
+      ["Steps", s.steps], ["Sampler", s.sampler], ["Schedule type", s.scheduler], ["CFG scale", s.cfg],
+      ["Seed", seed ?? (Number(s.seed) >= 0 ? s.seed : null)], ["Size", width && height ? `${width}x${height}` : null],
+      ["Model", this.displayName(model)], ["VAE", auto.includes(vae || "") ? null : this.displayName(vae)],
+      ["Clip skip", Number(s.clipSkip) > 1 ? s.clipSkip : null],
+      ...(s.hires ? [["Hires upscale", s.hrScale], ["Hires upscaler", s.hrUpscaler], ["Hires steps", s.hrSteps || null], ["Denoising strength", s.hrDenoise]] : []),
+      ["Lora hashes", used.length ? used.map((l) => this.displayName(l.name)).join(", ") : null],
+    ].filter(([, v]) => v !== null && v !== undefined && v !== "" && !Number.isNaN(v));
+    lines.push(params.map(([k, v]) => `${k}: ${this.value(v)}`).join(", "));
+    return lines.join("\n");
+  }
 }
 
 // ===== METADATA (GENERATION INFO IN PNG / JPEG / WEBP) =====
@@ -4269,7 +4289,7 @@ class MetaReader {
   static async decodeChunk(type, data) {
     const nul = data.indexOf(0);
     if (nul < 0) return null;
-    const key = latin1(data.subarray(0, nul));
+    const key = this.latin1(data.subarray(0, nul));
     if (type === "tEXt") return { key, text: new TextDecoder("utf-8").decode(data.subarray(nul + 1)) };
     if (type === "zTXt") return { key, text: new TextDecoder("utf-8").decode(await this.inflate(data.subarray(nul + 2))) };
     const compressed = data[nul + 1] === 1;
@@ -4297,11 +4317,36 @@ class MetaReader {
     }
     return null;
   }
+
+  static latin1(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return s;
+  }
 }
 
+// ===== 生成情報（A1111 の parameters 文・ComfyUI のワークフロー）を読む（Still アプリ共通） =====
+// アプリごとの違いは USER_SETTINGS.promptParser で切り替える（無ければどちらも false）。
+//   hires          … true なら「Hires upscale」などを settings.hires / hrScale / hrUpscaler / hrDenoise / hrSteps に読む（Stillmange）
+//   plainLoraSplit … true ならプロンプトから LoRA タグを抜くだけで整えない（LoraTags を持たない Stillmange）
 class PromptParser {
   static empty() {
     return { format: "none", prompt: "", negative: "", seed: null, model: "", modelHash: "", vae: "", modules: [], loras: [], settings: {}, width: null, height: null, raw: "" };
+  }
+
+  // プロンプトから <lora:名前:重み> を抜き出す（整えはしない）
+  static extractLoras(prompt) {
+    const loras = [];
+    const re = new RegExp(USER_SETTINGS.loraPattern.source, "gi");
+    const text = String(prompt || "").replace(re, (m, name, weight) => {
+      loras.push({ name: name.trim(), weight: weight === undefined ? 1 : Number(weight), on: true });
+      return "";
+    });
+    return { text, loras };
+  }
+
+  static splitLoras(prompt) {
+    return USER_SETTINGS.promptParser?.plainLoraSplit ? this.extractLoras(prompt) : LoraTags.extract(prompt);
   }
 
   static parseA1111(raw) {
@@ -4324,7 +4369,7 @@ class PromptParser {
       if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
       if (m[1].trim()) extra[m[1].trim()] = v;
     }
-    const { text, loras } = LoraTags.extract(prompt.join("\n").trim());
+    const { text, loras } = this.splitLoras(prompt.join("\n").trim());
     meta.prompt = text;
     meta.loras = loras;
     meta.negative = negative.join("\n").trim();
@@ -4338,13 +4383,21 @@ class PromptParser {
     const s = meta.settings;
     let sampler = extra.Sampler || "";
     let scheduler = extra["Schedule type"] || "";
-    const combined = sampler.match(USER_SETTINGS.combinedScheduler);
-    if (combined && !scheduler) { scheduler = combined[1]; sampler = sampler.replace(USER_SETTINGS.combinedScheduler, ""); }
+    const combinedRe = USER_SETTINGS.combinedScheduler || USER_SETTINGS.nameMap?.combinedScheduler;
+    const combined = combinedRe && sampler.match(combinedRe);
+    if (combined && !scheduler) { scheduler = combined[1]; sampler = sampler.replace(combinedRe, ""); }
     if (sampler) s.sampler = sampler;
     if (scheduler) s.scheduler = scheduler;
     if (extra.Steps) s.steps = Number(extra.Steps);
     if (extra["CFG scale"]) s.cfg = Number(extra["CFG scale"]);
     if (extra["Clip skip"]) s.clipSkip = Number(extra["Clip skip"]);
+    if (USER_SETTINGS.promptParser?.hires && extra["Hires upscale"]) {
+      s.hires = true;
+      s.hrScale = Number(extra["Hires upscale"]);
+      if (extra["Hires upscaler"]) s.hrUpscaler = extra["Hires upscaler"];
+      if (extra["Denoising strength"]) s.hrDenoise = Number(extra["Denoising strength"]);
+      if (extra["Hires steps"]) s.hrSteps = Number(extra["Hires steps"]);
+    }
     return meta;
   }
 
@@ -4384,7 +4437,7 @@ class PromptParser {
       if (typeof inp.stop_at_clip_layer === "number") meta.settings.clipSkip = Math.abs(inp.stop_at_clip_layer);
       if (Number.isInteger(inp.width) && Number.isInteger(inp.height) && !meta.width) { meta.width = inp.width; meta.height = inp.height; }
     }
-    const { text, loras } = LoraTags.extract(meta.prompt);
+    const { text, loras } = this.splitLoras(meta.prompt);
     meta.prompt = text;
     meta.loras.push(...loras);
     return meta;
